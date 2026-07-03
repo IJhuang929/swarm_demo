@@ -37,6 +37,7 @@ enum {
 int leader_mode;
 int kill_all_drone = 0;
 int start_all_drone = 0;
+int resume_all_drone = 0;
 
 void start_takeoff(){
 	if(leader_mode == TAKEOFF || leader_pose.pose.position.z>0.1 ){
@@ -210,6 +211,7 @@ int main(int argc, char **argv)
   ros::Publisher leader_pose_pub = nh.advertise<geometry_msgs::PoseStamped>("/leader_pose", 10);
   ros::Publisher uav_killer_pub = nh.advertise<std_msgs::Int32>("/uav_kill", 10);
   ros::Publisher uav_start_pub = nh.advertise<std_msgs::Int32>("/uav_start", 10);
+  ros::Publisher uav_resume_pub = nh.advertise<std_msgs::Int32>("/uav_resume", 10);
   ros::Subscriber point_sub = nh.subscribe<geometry_msgs::Point>("/waypoint", 10, waypoint_cb);
 
   ros::Rate loop_rate(100);
@@ -224,7 +226,7 @@ int main(int argc, char **argv)
   leader_pose.pose.orientation.z = 0.0;
   leader_pose.pose.orientation.w = 1.0;
 
-	ROS_INFO("(t):takeoff\n (l):land\n (e):start_trajectory\n (w):waypoint_mode\n (r):track_red_point\n (p):stop MAV\n (k):kill_all_drone\n (s):start_all_drone \n");
+	ROS_INFO("(t):takeoff\n (l):land\n (e):start_trajectory\n (w):waypoint_mode\n (r):track_red_point\n (p):stop MAV\n (k):kill_all_drone\n (s):start_all_drone\n (g):resume_all_drone (fail-safe recovery)\n");
   while (ros::ok())
   {
         //keyboard control
@@ -267,6 +269,10 @@ int main(int argc, char **argv)
 					start_all_drone = 1;
 					ROS_INFO("start all drone");
                     break;
+                case 103:    // (g) resume_all_drone (fail-safe recovery)
+					resume_all_drone = 1;
+					ROS_WARN("resume requested for all drones");
+                    break;
 			}
         }
     /**
@@ -280,6 +286,10 @@ int main(int argc, char **argv)
 	std_msgs::Int32 start_msg;
 	start_msg.data=start_all_drone;
 	uav_start_pub.publish(start_msg);
+	std_msgs::Int32 resume_msg;
+	resume_msg.data=resume_all_drone;
+	uav_resume_pub.publish(resume_msg);
+	resume_all_drone = 0;  // one-shot pulse, so pressing 'g' again later re-triggers
     leader_pose_pub.publish(leader_pose);
     ros::spinOnce();
 

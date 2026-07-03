@@ -5,6 +5,8 @@
 #include <mavros_msgs/SetMode.h>
 #include <mavros_msgs/State.h>
 #include <std_msgs/Int32.h>
+#include <std_msgs/Bool.h>
+#include "failsafe.h"
 #include "getch.h"
 #include <cmath>
 #include <tf/tf.h>
@@ -116,6 +118,19 @@ float CBF_object::getSafeDistance(){return safeDistance;}
 
 float CBF_object::getGamma(){return gamma;}
 
+// Whether any neighbor (obstacle or other MAV) has fresh pose data, i.e.
+// there's actually something for velocity_cbf() to avoid. This used to only
+// check cbO[0] (the obstacle), which meant CBF avoidance between MAVs never
+// ran unless an obstacle rigid body was also being streamed from Motive.
+bool any_neighbor_fresh(CBF_object cbO[], int self_id){
+    for(int i = 0; i < 5; i++){
+        if(i != self_id && cbO[i].getExist() &&
+           (ros::Time::now() - cbO[i].getPose().header.stamp) < ros::Duration(0.5)){
+            return true;
+        }
+    }
+    return false;
+}
 
 void bound_yaw(double* yaw){
         if(*yaw>M_PI)
@@ -299,6 +314,34 @@ void kill_cb(const std_msgs::Int32 msg){
     //store odometry into global variable
     kill_all_drone = msg.data;
 }
+
+// fail-safe state (spec 4.7): once any of self/neighbor/leader data goes
+// stale, or the manual kill key is pressed, this MAV holds in AUTO.LOITER
+// until an explicit /uav_resume request arrives AND every condition that
+// applies to this launch config has been continuously healthy for
+// RECOVERY_HOLD_DURATION. "ever_seen" flags mean a topic that never shows up
+// in this launch config (e.g. no formation_node in position-mode bench
+// tests) is simply excluded from the readiness check instead of blocking
+// resume forever.
+const ros::Duration STALE_THRESHOLD(0.5);
+const ros::Duration RECOVERY_HOLD_DURATION(1.5);
+
+bool in_failsafe = false;
+bool kill_latched = false;
+bool resume_latched = false;
+int resume_all_drone = 0;
+
+bool leader_fresh_received_ever = false;
+bool leader_fresh_from_formation = false;
+bool any_neighbor_ever_seen = false;
+
+void resume_cb(const std_msgs::Int32 msg){
+    resume_all_drone = msg.data;
+}
+void leader_fresh_cb(const std_msgs::Bool::ConstPtr& msg){
+    leader_fresh_received_ever = true;
+    leader_fresh_from_formation = msg->data;
+}
 int main(int argc, char **argv)
 {
     //  ROS_initialize  //
@@ -328,6 +371,8 @@ int main(int argc, char **argv)
     
     ros::Subscriber uav_start_sub = nh.subscribe<std_msgs::Int32>("/uav_start", 10, start_cb);
     ros::Subscriber uav_killer_sub = nh.subscribe<std_msgs::Int32>("/uav_kill", 10, kill_cb);
+    ros::Subscriber uav_resume_sub = nh.subscribe<std_msgs::Int32>("/uav_resume", 10, resume_cb);
+    ros::Subscriber leader_fresh_sub = nh.subscribe<std_msgs::Bool>("leader_fresh", 10, leader_fresh_cb);
     // publisher
     ros::Publisher local_vel_pub = nh.advertise<geometry_msgs::TwistStamped>("mavros/setpoint_velocity/cmd_vel", 2);
     // service
@@ -388,7 +433,11 @@ int main(int argc, char **argv)
     mavros_msgs::CommandBool arm_cmd;
     arm_cmd.request.value = true;
     ros::Time last_request = ros::Time::now();
-    
+
+    ros::Time last_self_stale = ros::Time::now();
+    ros::Time last_neighbor_stale = ros::Time::now();
+    ros::Time last_leader_stale = ros::Time::now();
+
     if( set_mode_client.call(offb_set_mode) && offb_set_mode.response.mode_sent) {
         ROS_INFO("Offboard enabled");
     }
@@ -397,32 +446,87 @@ int main(int argc, char **argv)
         ROS_INFO("Vehicle armed");
     }
     while (ros::ok()) {
-        if (current_state.mode != "OFFBOARD" &&
-                (ros::Time::now() - last_request > ros::Duration(2.0))) {
-            if( set_mode_client.call(offb_set_mode) &&
-                    offb_set_mode.response.mode_sent) {
-                ROS_INFO("Offboard enabled");
-            }
-            last_request = ros::Time::now();
-        } else {
+        // fail-safe watchdogs (spec 4.7): self mocap, CBF neighbors, and (if
+        // formation_node is part of this launch) the leader link.
+        bool self_fresh = (ros::Time::now() - host_mocap.header.stamp) < STALE_THRESHOLD;
+        bool neighbor_fresh = any_neighbor_fresh(cbO, CBF_object::self_id);
+        if(neighbor_fresh) any_neighbor_ever_seen = true;
 
-            if (!current_state.armed &&
+        if(!self_fresh) last_self_stale = ros::Time::now();
+        if(any_neighbor_ever_seen && !neighbor_fresh) last_neighbor_stale = ros::Time::now();
+        if(leader_fresh_received_ever && !leader_fresh_from_formation) last_leader_stale = ros::Time::now();
+
+        bool self_ok = (ros::Time::now() - last_self_stale) >= RECOVERY_HOLD_DURATION;
+        bool neighbor_ok = !any_neighbor_ever_seen || (ros::Time::now() - last_neighbor_stale) >= RECOVERY_HOLD_DURATION;
+        bool leader_ok = !leader_fresh_received_ever || (ros::Time::now() - last_leader_stale) >= RECOVERY_HOLD_DURATION;
+        bool ready_to_resume = self_ok && neighbor_ok && leader_ok;
+
+        if(!self_fresh && !in_failsafe){
+            call_failsafe_hold(set_mode_client, "self pose stale");
+            in_failsafe = true;
+        }
+        if(any_neighbor_ever_seen && !neighbor_fresh && !in_failsafe){
+            call_failsafe_hold(set_mode_client, "neighbor pose stale");
+            in_failsafe = true;
+        }
+        if(leader_fresh_received_ever && !leader_fresh_from_formation && !in_failsafe){
+            call_failsafe_hold(set_mode_client, "leader pose stale (reported by formation_node)");
+            in_failsafe = true;
+        }
+
+        //keyboard control: manual kill (edge-triggered, no more disarm+STABILIZED)
+        if(kill_all_drone == 1 && !kill_latched){
+            call_failsafe_hold(set_mode_client, "manual /uav_kill");
+            in_failsafe = true;
+            kill_latched = true;
+        } else if(kill_all_drone == 0){
+            kill_latched = false;
+        }
+
+        // manual resume (edge-triggered): only actually clears fail-safe if
+        // every condition that applies has been healthy for
+        // RECOVERY_HOLD_DURATION; never auto-resumes on its own.
+        if(resume_all_drone == 1 && !resume_latched){
+            resume_latched = true;
+            if(in_failsafe && ready_to_resume){
+                ROS_WARN("resume: leaving fail-safe hold, re-enabling OFFBOARD");
+                in_failsafe = false;
+                kill_all_drone = 0;
+            } else if(in_failsafe){
+                ROS_WARN("resume requested but not ready: self_ok=%d neighbor_ok=%d leader_ok=%d",
+                          self_ok, neighbor_ok, leader_ok);
+            }
+        } else if(resume_all_drone == 0){
+            resume_latched = false;
+        }
+
+        if(in_failsafe && ready_to_resume){
+            ROS_INFO_THROTTLE(2.0, "data recovered - press 'g' to resume OFFBOARD");
+        }
+
+        // OFFBOARD/arm maintenance is suspended while holding in fail-safe,
+        // so it doesn't fight AUTO.LOITER; desired_vel is still computed and
+        // published unconditionally below so the setpoint stream never stops
+        // (PX4 refuses OFFBOARD entry without a continuous recent stream).
+        if(!in_failsafe){
+            if (current_state.mode != "OFFBOARD" &&
                     (ros::Time::now() - last_request > ros::Duration(2.0))) {
-                if( arming_client.call(arm_cmd) &&
-                        arm_cmd.response.success) {
-                    ROS_INFO("Vehicle armed");
+                if( set_mode_client.call(offb_set_mode) &&
+                        offb_set_mode.response.mode_sent) {
+                    ROS_INFO("Offboard enabled");
                 }
                 last_request = ros::Time::now();
+            } else {
+
+                if (!current_state.armed &&
+                        (ros::Time::now() - last_request > ros::Duration(2.0))) {
+                    if( arming_client.call(arm_cmd) &&
+                            arm_cmd.response.success) {
+                        ROS_INFO("Vehicle armed");
+                    }
+                    last_request = ros::Time::now();
+                }
             }
-        }
-    
-        //keyboard control
-        if(kill_all_drone == 1){
-            ROS_WARN("velocity_cbf_kill!");
-            offb_set_mode.request.custom_mode = "STABILIZED";
-            set_mode_client.call(offb_set_mode);
-            arm_cmd.request.value = false;
-            arming_client.call(arm_cmd);
         }
         //ROS_INFO("setpoint: %.2f, %.2f, %.2f, %.2f", desired_pose.pose.position.x, desired_pose.pose.position.y, desired_pose.pose.position.z, desired_yaw/M_PI*180);
         //follow desired_pose
@@ -433,12 +537,12 @@ int main(int argc, char **argv)
         //avoid collicsion
         //ROS_INFO("origin input:vx: %f vy: %f \n",desired_vel.twist.linear.x,desired_vel.twist.linear.y); 
          
-        //is_obstacle_exit
-        if(( ros::Time::now() - cbO[0].getPose().header.stamp)<ros::Duration(0.5)){
+        //run CBF whenever any neighbor (obstacle or other MAV) has fresh pose data
+        if(neighbor_fresh){
             if(velocity_cbf( desired_vel_raw , &desired_vel, cbO)!=0){
                 desired_vel = desired_vel_raw;
             }
-            //  ROS_INFO("cbf input:vx: %f vy: %f \n",desired_vel.twist.linear.x,desired_vel.twist.linear.y); 
+            //  ROS_INFO("cbf input:vx: %f vy: %f \n",desired_vel.twist.linear.x,desired_vel.twist.linear.y);
 
         }
         else{

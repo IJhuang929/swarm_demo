@@ -6,6 +6,8 @@
 #include <mavros_msgs/SetMode.h>
 #include <mavros_msgs/State.h>
 #include <std_msgs/Float32MultiArray.h>
+#include <std_msgs/Bool.h>
+#include "failsafe.h"
 #include <cstdio>
 #include <unistd.h>
 #include <termios.h>
@@ -135,6 +137,14 @@ int main(int argc, char **argv)
 
     //Publisher
     ros::Publisher desired_vel_pub = nh.advertise<geometry_msgs::TwistStamped>("desired_velocity_raw", 100);
+
+    // leader-staleness watchdog (spec 4.7): this MAV's own fail-safe trigger,
+    // independent of velocity_cbf_generator so it still works even if that
+    // process is down.
+    ros::ServiceClient set_mode_client = nh.serviceClient<mavros_msgs::SetMode>("mavros/set_mode");
+    ros::Publisher leader_fresh_pub = nh.advertise<std_msgs::Bool>("leader_fresh", 1);
+    bool leader_failsafe_latched = false;
+    const ros::Duration LEADER_STALE_THRESHOLD(0.5);
     XmlRpc::XmlRpcValue laplacian_param;
     nh.getParam("laplacian", laplacian_param);
     ROS_ASSERT(laplacian_param.getType() == XmlRpc::XmlRpcValue::TypeArray);
@@ -155,6 +165,20 @@ int main(int argc, char **argv)
     geometry_msgs::TwistStamped desired_vel;
 
     while (ros::ok()) {
+        // leader-staleness watchdog (spec 4.7): trigger AUTO.LOITER once per
+        // stale edge, not every loop -- resuming OFFBOARD is decided
+        // elsewhere (velocity_cbf_generator), this only ever holds.
+        bool leader_fresh = (ros::Time::now() - mav[0].getPose().header.stamp) < LEADER_STALE_THRESHOLD;
+        std_msgs::Bool leader_fresh_msg;
+        leader_fresh_msg.data = leader_fresh;
+        leader_fresh_pub.publish(leader_fresh_msg);
+        if(!leader_fresh && !leader_failsafe_latched){
+            call_failsafe_hold(set_mode_client, "leader pose stale");
+            leader_failsafe_latched = true;
+        } else if(leader_fresh){
+            leader_failsafe_latched = false;
+        }
+
         // interpolate offsets towards the latest formation_cmd target (spec 4.3)
         double alpha = min(1.0, (ros::Time::now() - interp_start_time).toSec() / INTERP_DURATION);
         for(int i = 0; i < 3; i++){

@@ -283,6 +283,7 @@ int main(int argc, char **argv)
 	std_msgs::Int32 kill_msg;
 	kill_msg.data=kill_all_drone;
 	uav_killer_pub.publish(kill_msg);
+	kill_all_drone = 0;  // one-shot pulse, so pressing 'k' again later re-triggers (matches resume_all_drone below)
 	std_msgs::Int32 start_msg;
 	start_msg.data=start_all_drone;
 	uav_start_pub.publish(start_msg);

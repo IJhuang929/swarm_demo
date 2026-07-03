@@ -144,7 +144,6 @@ int main(int argc, char **argv)
     ros::ServiceClient set_mode_client = nh.serviceClient<mavros_msgs::SetMode>("mavros/set_mode");
     ros::Publisher leader_fresh_pub = nh.advertise<std_msgs::Bool>("leader_fresh", 1);
     bool leader_failsafe_latched = false;
-    const ros::Duration LEADER_STALE_THRESHOLD(0.5);
     XmlRpc::XmlRpcValue laplacian_param;
     nh.getParam("laplacian", laplacian_param);
     ROS_ASSERT(laplacian_param.getType() == XmlRpc::XmlRpcValue::TypeArray);
@@ -168,7 +167,7 @@ int main(int argc, char **argv)
         // leader-staleness watchdog (spec 4.7): trigger AUTO.LOITER once per
         // stale edge, not every loop -- resuming OFFBOARD is decided
         // elsewhere (velocity_cbf_generator), this only ever holds.
-        bool leader_fresh = (ros::Time::now() - mav[0].getPose().header.stamp) < LEADER_STALE_THRESHOLD;
+        bool leader_fresh = (ros::Time::now() - mav[0].getPose().header.stamp) < POSE_STALE_THRESHOLD;
         std_msgs::Bool leader_fresh_msg;
         leader_fresh_msg.data = leader_fresh;
         leader_fresh_pub.publish(leader_fresh_msg);

@@ -1,0 +1,10 @@
+# Fixed device names for the two follower telemetry radios, so /dev/ttyUSBx
+# doesn't swap between MAV1/MAV2 on reconnect or reboot.
+#
+# TODO (field): the ID_SERIAL_SHORT values below are placeholders. Plug each
+# radio in one at a time and find its real value with:
+#   udevadm info -a -n /dev/ttyUSB0 | grep '{serial}' | head -n1
+# then replace PLACEHOLDER_MAV1_SERIAL / PLACEHOLDER_MAV2_SERIAL below.
+
+SUBSYSTEM=="tty", ATTRS{serial}=="PLACEHOLDER_MAV1_SERIAL", SYMLINK+="mav1_telem"
+SUBSYSTEM=="tty", ATTRS{serial}=="PLACEHOLDER_MAV2_SERIAL", SYMLINK+="mav2_telem"

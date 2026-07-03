@@ -27,6 +27,83 @@ bash scripts/run_container.sh   # 進容器（--network host + --privileged）
 容器內 `.bashrc` 已自動 source `/opt/ros/noetic/setup.bash` 與
 `~/catkin_ws/devel/setup.bash`。
 
+## Day2：真實硬體接線
+
+`formation_cbf.launch` 現在會啟動 VRPN client（`vrpn_server` launch arg，預
+設值是 placeholder，需要在現場改成 Motive PC 實際 IP；port 固定 3883，這是
+`vrpn_client_ros/sample.launch` 內部寫死的，這裡沒開放覆寫），並支援
+`mav1_fcu_url`/`mav2_fcu_url`/`mav1_gcs_url`/`mav2_gcs_url` 四個 arg 覆寫兩台
+follower 各自的飛控連線（預設仍是 SITL loopback，方便沒有硬體時的 bench 測
+試不受影響）。現場啟動時用：
+
+```bash
+roslaunch flight_control formation_cbf.launch \
+  vrpn_server:=<Motive PC IP> \
+  mav1_fcu_url:=/dev/mav1_telem:57600 \
+  mav2_fcu_url:=/dev/mav2_telem:57600
+```
+
+`/dev/mav1_telem`、`/dev/mav2_telem` 是固定 symlink，避免兩顆 telemetry 模組
+的 `/dev/ttyUSB0`/`/dev/ttyUSB1` 因插拔順序或重開機而互換。安裝方式：
+
+1. 現場把兩顆 telemetry 模組個別插上，用 `udevadm info -a -n /dev/ttyUSB0 |
+   grep '{serial}' | head -n1` 查出各自的序號，填入
+   `scripts/udev/99-swarm-telemetry.rules` 取代 placeholder。
+2. `sudo cp scripts/udev/99-swarm-telemetry.rules /etc/udev/rules.d/ &&
+   sudo udevadm control --reload-rules && sudo udevadm trigger`
+3. 確認 `/dev/mav1_telem`、`/dev/mav2_telem` 出現在 host 上，再跑
+   `scripts/run_container.sh`（已改成 `--device=/dev/mav1_telem
+   --device=/dev/mav2_telem` 直接 passthrough 這兩個固定路徑）。
+4. **Motive 端 VRPN streaming port 必須設定為 3883**——這支 repo 目前裝的
+   `vrpn_client_ros` 版本沒有開放 port 參數覆寫（寫死收 3883，見
+   `formation_cbf.launch` 開頭註解），Windows 防火牆也要放行這個 UDP port。
+   如果 Motive 設定成別的 port，現場會連不上、但不會有明顯錯誤訊息（只會
+   卡在 `pose_init` 一直等），排查時容易搞混方向，先確認這一項。
+
+`leader_pose` 節點（發布 `/uav_start`、`/uav_kill`、`/uav_resume`，鍵盤
+`s`/`k`/`g`）目前**不在任何 launch 檔內**（它用 `getch()` 讀鍵盤，需要獨佔
+TTY，塞進 `roslaunch` 會讀不到按鍵），改用 `start_demo_tmux.sh` 在獨立 pane
+用 `rosrun` 啟動。這支腳本要在 container 內執行（build image 時已複製到
+`~/catkin_ws/start_demo_tmux.sh`）：
+
+```bash
+bash scripts/run_container.sh          # 進 container
+./start_demo_tmux.sh \                  # 在 container 內執行
+  vrpn_server:=<Motive PC IP> \
+  mav1_fcu_url:=/dev/mav1_telem:57600 mav2_fcu_url:=/dev/mav2_telem:57600
+```
+
+不帶參數執行則沿用 launch 檔預設值（SITL loopback fcu_url + placeholder VRPN
+server），適合沒有硬體時檢查節點是否都正常啟動。
+
+### 鍵盤面板：這個真機架構下哪些鍵有效
+
+`leader_pose` 印出的選單有 9 個鍵，但這次 demo（leader 用遙控器飛、地面站
+只算 followers 的編隊指令）**只有 3 個鍵是真的有作用**：
+
+| 鍵 | 作用 | 這個架構下是否有效 |
+|---|---|---|
+| `s` | 發布 `/uav_start`，讓兩台 follower 通過 arm/OFFBOARD 的等待閘 | ✅ 有效 |
+| `k` | 發布 `/uav_kill`，觸發兩台 follower 進入 `AUTO.LOITER` hold | ✅ 有效 |
+| `g` | 發布 `/uav_resume`，兩台都連續健康滿 1.5 秒才會真的解除 hold | ✅ 有效 |
+| `t`/`l`/`e`/`w`/`r`/`p` | 控制 `leader_pose_node` 內建的**虛擬 leader**（起飛/降落/軌跡/航點/追蹤/停止），發布到 `/leader_pose` | ❌ **完全無效** —— 這次真機 leader 的位置是遙控器飛、Motive 直接讀 `/vrpn_client_node/LEADER/pose`，`formation_node` 也是直接讀這個 topic，沒有任何節點訂閱 `/leader_pose`。按這些鍵只會讓終端機印出對應的 log（例如「leader start takeoff」），**不會對真機或編隊邏輯產生任何影響** |
+
+**現場操作注意**：情急之下按到 `t`/`l`/`e`/`w`/`r`/`p` 不會讓系統「卡住」或
+「壞掉」——因為它們本來就沒被任何東西消費，是安全的無效按鍵，但也**不會
+產生任何預期的效果**，不要誤以為按了就會發生什麼。真正能影響 follower 的
+只有 `s`/`k`/`g` 這三個。
+
+### `k` 的觸發範圍：廣播給兩台，不是選擇性的
+
+按下 `k` 會**同時**讓 MAV1 跟 MAV2 兩台 follower 進入 `AUTO.LOITER` hold，
+沒有辦法只 kill 其中一台——`leader_pose_node` 是用**全域絕對 topic**
+`/uav_kill` 發布（不分 namespace），MAV1、MAV2 的 `velocity_cbf_generator`
+也是訂閱同一個絕對 topic，所以這是廣播設計，不是巧合。按下 `k` 之後預期
+兩台會**同時**收到並各自獨立記一筆 log（`fail-safe: AUTO.LOITER requested
+(manual /uav_kill)`），`g` 恢復時也是兩台各自獨立判斷是否已經連續健康滿
+1.5 秒——如果只有一台健康、另一台還沒，log 會清楚印出是哪一台的
+`self_ok`/`neighbor_ok`/`leader_ok` 還沒過。
+
 ## Day1 Go/No-Go 檢查清單
 
 已在本次開發環境完成、可離線驗證的項目：

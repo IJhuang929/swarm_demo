@@ -5,6 +5,13 @@
 #include <mavros_msgs/SetMode.h>
 #include <string>
 
+// Shared staleness threshold (spec 4.7): how long a pose source (self,
+// neighbor, or leader) can go without a fresh timestamp before it's treated
+// as stale. Single source of truth so self/neighbor/leader freshness checks
+// across formation_node.cpp and velocity_cbf_generator_node.cpp can't drift
+// out of sync with each other.
+const ros::Duration POSE_STALE_THRESHOLD(0.5);
+
 // Unified fail-safe action (spec 4.7): drop the calling MAV out of OFFBOARD
 // into PX4's native AUTO.LOITER (position hold), letting PX4 take over
 // instead of trusting any more output from this software stack. No disarm

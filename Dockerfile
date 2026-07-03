@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake \
     git \
     libeigen3-dev \
+    tmux \
     && rm -rf /var/lib/apt/lists/*
 
 # mavros needs its geographiclib datasets even without GPS, otherwise it
@@ -44,6 +45,12 @@ RUN /bin/bash -c "source /opt/ros/noetic/setup.bash \
 
 RUN echo "source /opt/ros/noetic/setup.bash" >> /root/.bashrc \
     && echo "source ${CATKIN_WS}/devel/setup.bash" >> /root/.bashrc
+
+# start_demo_tmux.sh drives roslaunch + the keyboard-input leader_pose node
+# in separate tmux panes; it must run inside the container, where the ROS
+# environment is sourced.
+COPY scripts/start_demo_tmux.sh ${CATKIN_WS}/start_demo_tmux.sh
+RUN chmod +x ${CATKIN_WS}/start_demo_tmux.sh
 
 WORKDIR ${CATKIN_WS}
 CMD ["bash"]

@@ -125,7 +125,7 @@ float CBF_object::getGamma(){return gamma;}
 bool any_neighbor_fresh(CBF_object cbO[], int self_id){
     for(int i = 0; i < 5; i++){
         if(i != self_id && cbO[i].getExist() &&
-           (ros::Time::now() - cbO[i].getPose().header.stamp) < ros::Duration(0.5)){
+           (ros::Time::now() - cbO[i].getPose().header.stamp) < POSE_STALE_THRESHOLD){
             return true;
         }
     }
@@ -323,7 +323,6 @@ void kill_cb(const std_msgs::Int32 msg){
 // in this launch config (e.g. no formation_node in position-mode bench
 // tests) is simply excluded from the readiness check instead of blocking
 // resume forever.
-const ros::Duration STALE_THRESHOLD(0.5);
 const ros::Duration RECOVERY_HOLD_DURATION(1.5);
 
 bool in_failsafe = false;
@@ -448,7 +447,7 @@ int main(int argc, char **argv)
     while (ros::ok()) {
         // fail-safe watchdogs (spec 4.7): self mocap, CBF neighbors, and (if
         // formation_node is part of this launch) the leader link.
-        bool self_fresh = (ros::Time::now() - host_mocap.header.stamp) < STALE_THRESHOLD;
+        bool self_fresh = (ros::Time::now() - host_mocap.header.stamp) < POSE_STALE_THRESHOLD;
         bool neighbor_fresh = any_neighbor_fresh(cbO, CBF_object::self_id);
         if(neighbor_fresh) any_neighbor_ever_seen = true;
 

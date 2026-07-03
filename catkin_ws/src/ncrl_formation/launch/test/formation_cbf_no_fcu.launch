@@ -1,0 +1,50 @@
+<launch>
+    <!-- TEST-ONLY: no mavros/px4.launch, no real VRPN client. Used to verify
+         formation_node / velocity_cbf_generator / fail-safe (spec 4.5-4.7)
+         logic without a real or SITL flight controller. Feed this with:
+           - fake PoseStamped on /vrpn_client_node/{LEADER,MAV1,MAV2}/pose
+           - fake mavros_msgs/State (connected=true) on {MAV1,MAV2}/mavros/state
+           - fake mavros/set_mode + mavros/cmd/arming services
+         via scripts/test_fake_pose_pub.py, test_fake_mavros_state_pub.py,
+         test_fake_mavros_services.py (see README "無硬體動態驗證"). -->
+    <group ns="MAV1">
+        <param name="UAV_ID" value="1"/>
+        <param name="obs_safe_D" value="0.6"/>
+        <param name="obs_gamma" value="0.8"/>
+        <param name="MAV_safe_D" value="0.6"/>
+        <param name="MAV_gamma" value="0.8"/>
+        <param name="delay_step" value="0"/>
+        <rosparam param="laplacian">
+                        [0,0,0,
+                         1,0,0,
+                         1,0,0]</rosparam>
+        <param name="sub_topic" value="/vrpn_client_node/MAV1/pose"/>
+        <node name="topic_tool" pkg="flight_control" type="topic_tool"></node>
+        <node name="formation" pkg="flight_control" type="formation"></node>
+        <node name="velocity_cbf_generator" pkg="flight_control" type="velocity_cbf_generator" output="screen">
+            <rosparam subst_value="true">
+                use_input: "velocity"  #velocity,position
+           </rosparam>
+       </node>
+    </group>
+    <group ns="MAV2">
+        <param name="UAV_ID" value="2"/>
+        <param name="obs_safe_D" value="0.6"/>
+        <param name="obs_gamma" value="0.8"/>
+        <param name="MAV_safe_D" value="0.6"/>
+        <param name="MAV_gamma" value="0.8"/>
+        <param name="delay_step" value="0"/>
+        <rosparam param="laplacian">
+                        [0,0,0,
+                         1,0,0,
+                         1,0,0]</rosparam>
+        <param name="sub_topic" value="/vrpn_client_node/MAV2/pose"/>
+        <node name="topic_tool" pkg="flight_control" type="topic_tool"></node>
+        <node name="formation" pkg="flight_control" type="formation"></node>
+        <node name="velocity_cbf_generator" pkg="flight_control" type="velocity_cbf_generator" output="screen">
+            <rosparam subst_value="true">
+                use_input: "velocity"  #velocity,position
+           </rosparam>
+       </node>
+    </group>
+</launch>

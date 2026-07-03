@@ -328,7 +328,9 @@ const ros::Duration RECOVERY_HOLD_DURATION(1.5);
 bool in_failsafe = false;
 bool kill_latched = false;
 bool resume_latched = false;
+bool land_latched = false;
 int resume_all_drone = 0;
+int land_all_drone = 0;
 
 bool leader_fresh_received_ever = false;
 bool leader_fresh_from_formation = false;
@@ -336,6 +338,9 @@ bool any_neighbor_ever_seen = false;
 
 void resume_cb(const std_msgs::Int32 msg){
     resume_all_drone = msg.data;
+}
+void land_cb(const std_msgs::Int32 msg){
+    land_all_drone = msg.data;
 }
 void leader_fresh_cb(const std_msgs::Bool::ConstPtr& msg){
     leader_fresh_received_ever = true;
@@ -371,6 +376,7 @@ int main(int argc, char **argv)
     ros::Subscriber uav_start_sub = nh.subscribe<std_msgs::Int32>("/uav_start", 10, start_cb);
     ros::Subscriber uav_killer_sub = nh.subscribe<std_msgs::Int32>("/uav_kill", 10, kill_cb);
     ros::Subscriber uav_resume_sub = nh.subscribe<std_msgs::Int32>("/uav_resume", 10, resume_cb);
+    ros::Subscriber uav_land_sub = nh.subscribe<std_msgs::Int32>("/uav_land", 10, land_cb);
     ros::Subscriber leader_fresh_sub = nh.subscribe<std_msgs::Bool>("leader_fresh", 10, leader_fresh_cb);
     // publisher
     ros::Publisher local_vel_pub = nh.advertise<geometry_msgs::TwistStamped>("mavros/setpoint_velocity/cmd_vel", 2);
@@ -480,6 +486,19 @@ int main(int argc, char **argv)
             kill_latched = true;
         } else if(kill_all_drone == 0){
             kill_latched = false;
+        }
+
+        // manual land (edge-triggered): hands off to PX4's native AUTO.LAND.
+        // CBF avoidance no longer applies once out of OFFBOARD -- operator is
+        // responsible for triggering this only with safe formation spacing.
+        // Suspends OFFBOARD/arm maintenance below the same way manual kill
+        // does; pressing 'g' afterwards re-engages OFFBOARD (abort landing).
+        if(land_all_drone == 1 && !land_latched){
+            call_auto_land(set_mode_client, "manual /uav_land");
+            in_failsafe = true;
+            land_latched = true;
+        } else if(land_all_drone == 0){
+            land_latched = false;
         }
 
         // manual resume (edge-triggered): only actually clears fail-safe if

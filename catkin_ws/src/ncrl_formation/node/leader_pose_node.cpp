@@ -38,6 +38,7 @@ int leader_mode;
 int kill_all_drone = 0;
 int start_all_drone = 0;
 int resume_all_drone = 0;
+int land_all_drone = 0;
 
 void start_takeoff(){
 	if(leader_mode == TAKEOFF || leader_pose.pose.position.z>0.1 ){
@@ -212,6 +213,7 @@ int main(int argc, char **argv)
   ros::Publisher uav_killer_pub = nh.advertise<std_msgs::Int32>("/uav_kill", 10);
   ros::Publisher uav_start_pub = nh.advertise<std_msgs::Int32>("/uav_start", 10);
   ros::Publisher uav_resume_pub = nh.advertise<std_msgs::Int32>("/uav_resume", 10);
+  ros::Publisher uav_land_pub = nh.advertise<std_msgs::Int32>("/uav_land", 10);
   ros::Subscriber point_sub = nh.subscribe<geometry_msgs::Point>("/waypoint", 10, waypoint_cb);
 
   ros::Rate loop_rate(100);
@@ -237,8 +239,12 @@ int main(int argc, char **argv)
                 case 116:    // (t) takeoff
                     start_takeoff();
                     break;
-                case 108:    // (l) land
+                case 108:    // (l) land -- start_land() only drives the unused virtual-leader
+                             // simulation (nothing subscribes to /leader_pose); land_all_drone
+                             // is the real broadcast that sends both followers to AUTO.LAND
                     start_land();
+                    land_all_drone = 1;
+                    ROS_WARN("land all drone -- CBF avoidance no longer applies once in AUTO.LAND, only trigger with safe formation spacing");
                     break;
                 case 101:    // (e) start_trajectory_following
                     start_trajectory_following();
@@ -291,6 +297,10 @@ int main(int argc, char **argv)
 	resume_msg.data=resume_all_drone;
 	uav_resume_pub.publish(resume_msg);
 	resume_all_drone = 0;  // one-shot pulse, so pressing 'g' again later re-triggers
+	std_msgs::Int32 land_msg;
+	land_msg.data=land_all_drone;
+	uav_land_pub.publish(land_msg);
+	land_all_drone = 0;  // one-shot pulse, so pressing 'l' again later re-triggers
     leader_pose_pub.publish(leader_pose);
     ros::spinOnce();
 

@@ -29,4 +29,24 @@ inline bool call_failsafe_hold(ros::ServiceClient& set_mode_client, const std::s
     return ok;
 }
 
+// Manual land command: hand off to PX4's native AUTO.LAND (autonomous
+// descent + touchdown detection + PX4-side disarm), same broadcast pattern
+// as call_failsafe_hold(). Once a MAV leaves OFFBOARD for AUTO.LAND, this
+// software's CBF collision avoidance no longer has authority over it --
+// the operator is responsible for only triggering this once formation
+// spacing is wide enough that independent PX4-controlled descents won't
+// bring the MAVs together.
+inline bool call_auto_land(ros::ServiceClient& set_mode_client, const std::string& reason)
+{
+    mavros_msgs::SetMode land_mode;
+    land_mode.request.custom_mode = "AUTO.LAND";
+    bool ok = set_mode_client.call(land_mode) && land_mode.response.mode_sent;
+    if (ok) {
+        ROS_WARN("land: AUTO.LAND requested (%s)", reason.c_str());
+    } else {
+        ROS_WARN("land: AUTO.LAND request FAILED (%s)", reason.c_str());
+    }
+    return ok;
+}
+
 #endif

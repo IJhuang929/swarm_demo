@@ -76,22 +76,47 @@ bash scripts/run_container.sh          # 進 container
 不帶參數執行則沿用 launch 檔預設值（SITL loopback fcu_url + placeholder VRPN
 server），適合沒有硬體時檢查節點是否都正常啟動。
 
+`start_demo_tmux.sh` 開起來的 pane：pane 0 是 `roslaunch`、pane 1 是
+`leader_pose` 鍵盤面板、**pane 2 是隊形切換選單**（`formation_menu.sh`，spec
+4.3）——列出幾組預設偏移量（V 字/並排/縱列）可以直接選，也可以選「自訂偏移
+量」手動輸入 `dx1 dy1 dx2 dy2`。背後是發布 `/formation_cmd`，`formation_node`
+會在 4 秒內線性內插過去，不是瞬間跳。`MONITOR_PANE=1 ./start_demo_tmux.sh`
+會多開第 4 個 pane 監看兩台的 `mavros/state`。
+
 ### 鍵盤面板：這個真機架構下哪些鍵有效
 
 `leader_pose` 印出的選單有 9 個鍵，但這次 demo（leader 用遙控器飛、地面站
-只算 followers 的編隊指令）**只有 3 個鍵是真的有作用**：
+只算 followers 的編隊指令）**只有 4 個鍵是真的有作用**：
 
 | 鍵 | 作用 | 這個架構下是否有效 |
 |---|---|---|
 | `s` | 發布 `/uav_start`，讓兩台 follower 通過 arm/OFFBOARD 的等待閘 | ✅ 有效 |
 | `k` | 發布 `/uav_kill`，觸發兩台 follower 進入 `AUTO.LOITER` hold | ✅ 有效 |
-| `g` | 發布 `/uav_resume`，兩台都連續健康滿 1.5 秒才會真的解除 hold | ✅ 有效 |
-| `t`/`l`/`e`/`w`/`r`/`p` | 控制 `leader_pose_node` 內建的**虛擬 leader**（起飛/降落/軌跡/航點/追蹤/停止），發布到 `/leader_pose` | ❌ **完全無效** —— 這次真機 leader 的位置是遙控器飛、Motive 直接讀 `/vrpn_client_node/LEADER/pose`，`formation_node` 也是直接讀這個 topic，沒有任何節點訂閱 `/leader_pose`。按這些鍵只會讓終端機印出對應的 log（例如「leader start takeoff」），**不會對真機或編隊邏輯產生任何影響** |
+| `g` | 發布 `/uav_resume`，兩台都連續健康滿 1.5 秒才會真的解除 hold；如果是在 `l` 觸發降落後按 `g`，效果是**中止降落、重新回到 OFFBOARD 編隊追蹤**（等於 go-around） | ✅ 有效 |
+| `l` | 發布 `/uav_land`，廣播讓兩台 follower 切到 PX4 原生 `AUTO.LAND`（自動下降+觸地偵測+飛控端解鎖） | ✅ 有效，**但有重要限制，見下方單獨一節** |
+| `t`/`e`/`w`/`r`/`p` | 控制 `leader_pose_node` 內建的**虛擬 leader**（起飛/軌跡/航點/追蹤/停止），發布到 `/leader_pose` | ❌ **完全無效** —— 這次真機 leader 的位置是遙控器飛、Motive 直接讀 `/vrpn_client_node/LEADER/pose`，`formation_node` 也是直接讀這個 topic，沒有任何節點訂閱 `/leader_pose`。按這些鍵只會讓終端機印出對應的 log（例如「leader start takeoff」），**不會對真機或編隊邏輯產生任何影響** |
 
-**現場操作注意**：情急之下按到 `t`/`l`/`e`/`w`/`r`/`p` 不會讓系統「卡住」或
+**現場操作注意**：情急之下按到 `t`/`e`/`w`/`r`/`p` 不會讓系統「卡住」或
 「壞掉」——因為它們本來就沒被任何東西消費，是安全的無效按鍵，但也**不會
-產生任何預期的效果**，不要誤以為按了就會發生什麼。真正能影響 follower 的
-只有 `s`/`k`/`g` 這三個。
+產生任何預期的效果**，不要誤以為按了就會發生什麼。`l` 現在不在這個無效清單
+裡了，它是真的會讓兩台 follower 開始自動降落，按之前要先確認下方限制。
+
+### `l` 觸發降落的限制：離開 OFFBOARD 後 CBF 避碰失效
+
+`l` 一按下去，兩台 follower 會呼叫 `mavros/set_mode` 切到 PX4 原生
+`AUTO.LAND`（`include/flight_control/failsafe.h` 的 `call_auto_land()`）
+──**這個瞬間兩台就離開 OFFBOARD，這個 repo 的 CBF 避碰邏輯不再對它們有
+任何作用，下降過程完全交給 PX4 各自獨立處理，兩台之間不會互相避讓**。
+
+**觸發前務必確認**：兩台目前的隊形間距夠大（例如切回預設 V 字，不要在縱列
+或間距小的隊形下觸發），且 leader 也已經降到安全高度附近，不會干擾降落中
+的 followers。`AUTO.LAND` 的自動觸地判斷準不準，也依賴 `checklist.md` B2
+項（PX4 外部視覺融合參數）有沒有正確設定飛控端的高度來源，那個目前還是
+TODO，代表 `AUTO.LAND` 觸地偵測這件事**這次全鏈路重測完全沒驗證過**，第一
+次用建議在低空／有安全網的環境先測。
+
+按 `g` 可以在降落過程中中止、拉回 OFFBOARD 編隊追蹤（沿用既有的 resume 機
+制），跟 `k`/`g` 一樣是廣播＋one-shot pulse 設計，可以重複觸發。
 
 ### `k` 的觸發範圍：廣播給兩台，不是選擇性的
 

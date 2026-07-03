@@ -5,6 +5,7 @@
 #include <mavros_msgs/CommandBool.h>
 #include <mavros_msgs/SetMode.h>
 #include <mavros_msgs/State.h>
+#include <std_msgs/Float32MultiArray.h>
 #include <cstdio>
 #include <unistd.h>
 #include <termios.h>
@@ -14,6 +15,7 @@
 #include <tf/tf.h>
 #include <geometry_msgs/Point.h>
 #include <queue>
+#include <algorithm>
 
 #define gravity 9.806
 using namespace std;
@@ -40,7 +42,7 @@ public:
     void pose_cb(const geometry_msgs::PoseStamped::ConstPtr& msg);
     geometry_msgs::PoseStamped getPose();
     static int UAV_ID;
-    static int delay_step;    
+    static int delay_step;
 };
 
 int MAV::UAV_ID = 0;
@@ -71,12 +73,12 @@ geometry_msgs::PoseStamped MAV::getPose(){return MAV_pose;}
 
 
 
-void laplacian_remap(XmlRpc::XmlRpcValue laplacian_param, bool laplacian_map[][5])
+void laplacian_remap(XmlRpc::XmlRpcValue laplacian_param, bool laplacian_map[][3])
 {
     int k = 0;
-    for(int i = 0; i < 5; i++)
+    for(int i = 0; i < 3; i++)
     {
-        for(int j = 0; j < 5; j++)
+        for(int j = 0; j < 3; j++)
         {
 	    ROS_ASSERT(laplacian_param[k].getType() == XmlRpc::XmlRpcValue::TypeInt);
             int a = laplacian_param[k];
@@ -86,6 +88,35 @@ void laplacian_remap(XmlRpc::XmlRpcValue laplacian_param, bool laplacian_map[][5
     }
 }
 
+// dynamic formation switching (spec 4.3): target offsets to interpolate towards
+double old_vector_x[3] = {0, -1.0, -1.0};
+double old_vector_y[3] = {0, -1.0,  1.0};
+double target_vector_x[3] = {0, -1.0, -1.0};
+double target_vector_y[3] = {0, -1.0,  1.0};
+ros::Time interp_start_time;
+const double INTERP_DURATION = 4.0;  // seconds, linear interpolation (spec 4.3)
+
+void formation_cmd_cb(const std_msgs::Float32MultiArray::ConstPtr& msg)
+{
+    // msg->data = [dx1, dy1, dx2, dy2], offsets for follower index 1 and 2
+    if(msg->data.size() != 4){
+        ROS_WARN("formation_cmd expects 4 floats [dx1,dy1,dx2,dy2], got %zu", msg->data.size());
+        return;
+    }
+    // capture whatever offset is currently in effect (may be mid-interpolation) as the new start point
+    double alpha = min(1.0, (ros::Time::now() - interp_start_time).toSec() / INTERP_DURATION);
+    for(int i = 1; i < 3; i++){
+        old_vector_x[i] = old_vector_x[i] + alpha*(target_vector_x[i]-old_vector_x[i]);
+        old_vector_y[i] = old_vector_y[i] + alpha*(target_vector_y[i]-old_vector_y[i]);
+    }
+    target_vector_x[1] = msg->data[0];
+    target_vector_y[1] = msg->data[1];
+    target_vector_x[2] = msg->data[2];
+    target_vector_y[2] = msg->data[3];
+    interp_start_time = ros::Time::now();
+    ROS_INFO("formation_cmd received: target=[%.2f,%.2f,%.2f,%.2f], interpolating over %.1fs",
+             target_vector_x[1], target_vector_y[1], target_vector_x[2], target_vector_y[2], INTERP_DURATION);
+}
 
 int main(int argc, char **argv)
 {
@@ -96,57 +127,51 @@ int main(int argc, char **argv)
     ros::param::get("delay_step", MAV::delay_step);
 
     //Subscriber
-    MAV mav[5] = {MAV(nh, "/leader_pose", 0),
+    MAV mav[3] = {MAV(nh, "/vrpn_client_node/LEADER/pose", 0),
                   MAV(nh, "/vrpn_client_node/MAV1/pose", 1),
-                  MAV(nh, "/vrpn_client_node/MAV2/pose", 2),
-                  MAV(nh, "/vrpn_client_node/MAV3/pose", 3),
-                  MAV(nh, "/vrpn_client_node/MAV4/pose", 4)};
+                  MAV(nh, "/vrpn_client_node/MAV2/pose", 2)};
 
-    //Publisher    
+    ros::Subscriber formation_cmd_sub = nh.subscribe<std_msgs::Float32MultiArray>("/formation_cmd", 10, formation_cmd_cb);
+
+    //Publisher
     ros::Publisher desired_vel_pub = nh.advertise<geometry_msgs::TwistStamped>("desired_velocity_raw", 100);
     XmlRpc::XmlRpcValue laplacian_param;
     nh.getParam("laplacian", laplacian_param);
     ROS_ASSERT(laplacian_param.getType() == XmlRpc::XmlRpcValue::TypeArray);
-    bool laplacian_map[5][5] = {0};
+    bool laplacian_map[3][3] = {0};
     laplacian_remap(laplacian_param, laplacian_map);
 
+    // V-formation offsets from leader (spec 4.1), interpolated at runtime by formation_cmd_cb (spec 4.3)
+    float leader_uav_vector_x[3];
+    float leader_uav_vector_y[3];
+    interp_start_time = ros::Time::now();
 
-    //float leader_uav_vector_x[5] = {0,0.5,-0.5,-0.5,0.5 };  //vector x from leader to uav
-    //float leader_uav_vector_y[5] = {0,0.5,0.5 ,-0.5,-0.5};  //vector y from leader to uav
-    float leader_uav_vector_x[5] = {0, 0, -0.5, 0, 0.5 };  //vector x from leader to uav
-    float leader_uav_vector_y[5] = {0, 0, -0.5 , -0.5*sqrt(2),-0.5};  //vector y from leader to uav
-    float relative_map_x[5][5];
-    float relative_map_y[5][5];
-    for(int i = 0 ; i<5; i++){
-        for(int j = 0 ; j<5 ; j++){
-            relative_map_x[i][j] = leader_uav_vector_x[i] - leader_uav_vector_x[j];
-            relative_map_y[i][j] = leader_uav_vector_y[i] - leader_uav_vector_y[j];
-        }
-    }
-    cout << "relative map x\n";
-    for(int i = 0;i<5;i++){
-        for(int j=0;j<5;j++){
-            cout << relative_map_x[i][j] << "\t";
-        }
-        cout << "\n";
-    }
-    cout << "relative map y\n";
-    for(int i = 0;i<5;i++){
-        for(int j=0;j<5;j++){
-            cout << relative_map_y[i][j] << "\t";
-        }
-        cout << "\n";
-    }
+    float relative_map_x[3][3];
+    float relative_map_y[3][3];
+
     // The setpoint publishing rate MUST be faster than 2Hz.
     ros::Rate rate(100);
 
     geometry_msgs::TwistStamped desired_vel;
 
     while (ros::ok()) {
+        // interpolate offsets towards the latest formation_cmd target (spec 4.3)
+        double alpha = min(1.0, (ros::Time::now() - interp_start_time).toSec() / INTERP_DURATION);
+        for(int i = 0; i < 3; i++){
+            leader_uav_vector_x[i] = old_vector_x[i] + alpha*(target_vector_x[i]-old_vector_x[i]);
+            leader_uav_vector_y[i] = old_vector_y[i] + alpha*(target_vector_y[i]-old_vector_y[i]);
+        }
+        for(int i = 0 ; i<3; i++){
+            for(int j = 0 ; j<3 ; j++){
+                relative_map_x[i][j] = leader_uav_vector_x[i] - leader_uav_vector_x[j];
+                relative_map_y[i][j] = leader_uav_vector_y[i] - leader_uav_vector_y[j];
+            }
+        }
+
         desired_vel.twist.linear.x = 0;
         desired_vel.twist.linear.y = 0;
         desired_vel.twist.linear.z = 0;
-        for(int i =0 ;i<5;i++){
+        for(int i =0 ;i<3;i++){
             if(laplacian_map[MAV::UAV_ID][i] == 1){
                 desired_vel.twist.linear.x += mav[i].getPose().pose.position.x - mav[MAV::UAV_ID].getPose().pose.position.x + relative_map_x[MAV::UAV_ID][i] ;
                 desired_vel.twist.linear.y += mav[i].getPose().pose.position.y - mav[MAV::UAV_ID].getPose().pose.position.y + relative_map_y[MAV::UAV_ID][i] ;
@@ -161,6 +186,3 @@ int main(int argc, char **argv)
 
     return 0;
 }
-
-
-

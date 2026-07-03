@@ -34,6 +34,18 @@ int start_all_drone = 0;
 geometry_msgs::TwistStamped desired_vel_raw;
 geometry_msgs::TwistStamped desired_vel;        //output
 
+// speed limit for the velocity-formation path (spec 4.2): formation_node's
+// raw error-derived velocity has no cap before this, unlike the
+// position-mode follow() below, so it must be clamped here before the CBF.
+double vel_limit_xy = 0.6;
+double vel_limit_z = 0.4;
+
+void clamp(double* v, double limit){
+    if(*v <= -limit || *v >= limit){
+        *v = limit * (*v)/abs(*v);
+    }
+}
+
 // var for obstacle
 //sgeometry_msgs::PoseStamped obstacle_pose;
 mavros_msgs::State current_state;
@@ -151,7 +163,12 @@ void desired_pose_cb(const geometry_msgs::PoseStamped::ConstPtr& msg){
 void desired_vel_cb(const geometry_msgs::TwistStamped::ConstPtr& msg){
     //store odometry into global variable
     desired_vel_raw = *msg;
-    
+
+    //speed limit (spec 4.2), applied before this goes into velocity_cbf()
+    clamp(&desired_vel_raw.twist.linear.x, vel_limit_xy);
+    clamp(&desired_vel_raw.twist.linear.y, vel_limit_xy);
+    clamp(&desired_vel_raw.twist.linear.z, vel_limit_z);
+
     if(desired_input_init == false){
         desired_input_init = true;
     }
@@ -290,6 +307,8 @@ int main(int argc, char **argv)
     
     ros::param::get("UAV_ID", CBF_object::self_id);
     ros::param::get("delay_step", CBF_object::delay_step);
+    ros::param::param("vel_limit_xy", vel_limit_xy, 0.6);
+    ros::param::param("vel_limit_z", vel_limit_z, 0.4);
 
     string use_input_s;
     if(private_nh.getParam("use_input", use_input_s) == false) {

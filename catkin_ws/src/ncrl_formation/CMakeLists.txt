@@ -235,6 +235,12 @@ target_link_libraries(formation
 	${catkin_LIBRARIES} )
 target_include_directories(formation PRIVATE
 	include/${PROJECT_NAME}/ )
+
+#		send_formation_cmd (spec 4.3 CLI trigger)
+catkin_install_python(PROGRAMS
+  scripts/send_formation_cmd.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
+)
 #############
 ## Install ##
 #############

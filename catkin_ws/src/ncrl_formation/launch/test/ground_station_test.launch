@@ -1,0 +1,37 @@
+<launch>
+    <!-- TEST-ONLY, distributed-topology path: fake-hardware counterpart of
+         ground_station.launch. Replaces vrpn_client_ros with
+         test_fake_pose_pub.py instances publishing to the SAME topic names
+         a real vrpn_client_ros would (/vrpn_client_node/<name>/pose), so
+         mav_onboard_test.launch's sub_topic/CBF-neighbor assumptions need
+         no changes at all versus the real deployment. Does not include
+         leader_pose (interactive, still started manually via `rosrun
+         flight_control leader_pose` or scripts/test_fake_uav_control_pub.py
+         for scripted testing, same as the real ground_station.launch path).
+
+         Default positions are arbitrary static points, far enough apart
+         that MAV1/MAV2 don't start inside each other's MAV_safe_D (0.6m):
+         override args to move a MAV into range for CBF gating tests (see
+         validation plan 2.4). -->
+
+    <arg name="leader_x" default="0.0"/>
+    <arg name="leader_y" default="0.0"/>
+    <arg name="leader_z" default="1.2"/>
+
+    <arg name="mav1_x" default="-1.0"/>
+    <arg name="mav1_y" default="1.0"/>
+    <arg name="mav1_z" default="1.2"/>
+
+    <arg name="mav2_x" default="-1.0"/>
+    <arg name="mav2_y" default="-1.0"/>
+    <arg name="mav2_z" default="1.2"/>
+
+    <arg name="pose_rate" default="30"/>
+
+    <node name="fake_pose_leader" pkg="flight_control" type="test_fake_pose_pub.py"
+          args="/vrpn_client_node/LEADER/pose $(arg leader_x) $(arg leader_y) $(arg leader_z) $(arg pose_rate)"/>
+    <node name="fake_pose_mav1" pkg="flight_control" type="test_fake_pose_pub.py"
+          args="/vrpn_client_node/MAV1/pose $(arg mav1_x) $(arg mav1_y) $(arg mav1_z) $(arg pose_rate)"/>
+    <node name="fake_pose_mav2" pkg="flight_control" type="test_fake_pose_pub.py"
+          args="/vrpn_client_node/MAV2/pose $(arg mav2_x) $(arg mav2_y) $(arg mav2_z) $(arg pose_rate)"/>
+</launch>

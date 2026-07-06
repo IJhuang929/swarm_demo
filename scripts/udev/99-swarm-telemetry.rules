@@ -1,10 +1,27 @@
+# Distributed architecture note: this file originally disambiguated TWO
+# telemetry radios sharing ONE ground-station laptop. Each follower now has
+# its own onboard computer wired to only its own FCU, so that
+# disambiguation need mostly goes away — but whether a udev rule is needed
+# AT ALL still depends on the actual wiring (see check_consensus.md item 1):
+#
+#   - Fixed onboard UART (e.g. Jetson's /dev/ttyTHS1) that never changes
+#     across reboots: no udev rule needed, reference the raw path directly
+#     in mav_onboard.launch's fcu_url arg.
+#   - USB serial link where /dev/ttyUSBx could still shift (e.g. other USB
+#     devices also attached to the onboard computer): keep a rule, but only
+#     ONE line per machine (install only the line for that machine's own
+#     MAV — do NOT install both lines on both onboard computers, since each
+#     one only ever needs to recognize its own radio).
+#
 # Fixed device names for the two follower telemetry radios, so /dev/ttyUSBx
-# doesn't swap between MAV1/MAV2 on reconnect or reboot.
+# doesn't swap on reconnect or reboot (relevant only if USB, see above).
 #
 # TODO (field): the ID_SERIAL_SHORT values below are placeholders. Plug each
 # radio in one at a time and find its real value with:
 #   udevadm info -a -n /dev/ttyUSB0 | grep '{serial}' | head -n1
 # then replace PLACEHOLDER_MAV1_SERIAL / PLACEHOLDER_MAV2_SERIAL below.
+# Install only MAV1's line on MAV1's onboard computer, and only MAV2's line
+# on MAV2's onboard computer.
 
 SUBSYSTEM=="tty", ATTRS{serial}=="PLACEHOLDER_MAV1_SERIAL", SYMLINK+="mav1_telem"
 SUBSYSTEM=="tty", ATTRS{serial}=="PLACEHOLDER_MAV2_SERIAL", SYMLINK+="mav2_telem"

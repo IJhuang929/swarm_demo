@@ -1,4 +1,10 @@
 <launch>
+    <!-- 這份檔案是「單一電腦跑全部（roscore+VRPN+兩台 mavros+formation+CBF）」
+         的原始架構，分散式部署（每台 follower 用自己的機載電腦）後改為
+         SITL/無硬體開發測試用的替代方案，不是正式 field deploy 路徑——正式
+         部署請改用 ground_station.launch（地面站）+ mav_onboard.launch
+         （每台機載電腦各跑一份，uav_id/mav_name 帶不同值）。此檔內容維持
+         不變，仍可用於單機開發測試。 -->
     <!-- TODO: 現場 Motive PC IP，目前為 placeholder，field deploy 前需改成實際值。
          vrpn_client_ros/sample.launch 在這個版本只有 `server` 這個 arg，port
          內部寫死 3883（VRPN 標準埠），不能從這裡覆寫。 -->

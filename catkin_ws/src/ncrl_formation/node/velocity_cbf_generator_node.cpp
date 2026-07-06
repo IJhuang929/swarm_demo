@@ -36,6 +36,18 @@ int start_all_drone = 0;
 geometry_msgs::TwistStamped desired_vel_raw;
 geometry_msgs::TwistStamped desired_vel;        //output
 
+// last CBF-filtered (or unconstrained-when-no-neighbor) velocity known to
+// respect MAV_safe_D/obs_safe_D -- held onto briefly when velocity_cbf()'s
+// QP solve fails (osqp-eigen constructs a fresh cold-start solver every
+// call, see velocity_cbf() below, so occasional non-convergence right at a
+// binding constraint boundary is expected), so a solver hiccup never lets
+// an unclamped desired_vel_raw through while a neighbor is within the
+// safety envelope.
+geometry_msgs::TwistStamped last_safe_vel;
+bool have_last_safe_vel = false;
+int cbf_consecutive_fail_count = 0;
+const int CBF_MAX_CONSECUTIVE_FAIL = 5;  // ~50ms at this loop's 100Hz rate
+
 // speed limit for the velocity-formation path (spec 4.2): formation_node's
 // raw error-derived velocity has no cap before this, unlike the
 // position-mode follow() below, so it must be clamped here before the CBF.
@@ -558,13 +570,39 @@ int main(int argc, char **argv)
         //run CBF whenever any neighbor (obstacle or other MAV) has fresh pose data
         if(neighbor_fresh){
             if(velocity_cbf( desired_vel_raw , &desired_vel, cbO)!=0){
-                desired_vel = desired_vel_raw;
+                // QP solve failed -- do NOT fall through to the unclamped
+                // desired_vel_raw while a neighbor is within the safety
+                // envelope. Hold the last known-safe velocity for a few
+                // ticks (transient solver hiccup); if it keeps failing,
+                // stop trusting a possibly-stale hold and go to fail-safe
+                // instead, same as the staleness-triggered paths above.
+                cbf_consecutive_fail_count++;
+                if(have_last_safe_vel && cbf_consecutive_fail_count <= CBF_MAX_CONSECUTIVE_FAIL){
+                    ROS_WARN_THROTTLE(1.0, "CBF QP solve failed, holding last known safe velocity (%d consecutive)", cbf_consecutive_fail_count);
+                    desired_vel = last_safe_vel;
+                } else {
+                    ROS_WARN("CBF QP solve failed repeatedly (%d consecutive) with no safe velocity to hold -- fail-safe instead of an unclamped velocity near a neighbor", cbf_consecutive_fail_count);
+                    call_failsafe_hold(set_mode_client, "CBF solve failure");
+                    in_failsafe = true;
+                    desired_vel = last_safe_vel;  // defaults to zero twist if have_last_safe_vel was never true
+                }
+            } else {
+                cbf_consecutive_fail_count = 0;
+                last_safe_vel = desired_vel;
+                have_last_safe_vel = true;
             }
             //  ROS_INFO("cbf input:vx: %f vy: %f \n",desired_vel.twist.linear.x,desired_vel.twist.linear.y);
 
         }
         else{
             desired_vel = desired_vel_raw;
+            // no neighbor to avoid right now, so the raw velocity IS safe --
+            // keep it fresh as the fallback for the moment a neighbor first
+            // appears (rather than only ever having a safe value once the
+            // first successful CBF solve happens).
+            cbf_consecutive_fail_count = 0;
+            last_safe_vel = desired_vel;
+            have_last_safe_vel = true;
         }
         
         follow_yaw(desired_vel, M_PI/2);

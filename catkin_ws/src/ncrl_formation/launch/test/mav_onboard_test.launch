@@ -1,0 +1,49 @@
+<launch>
+    <!-- TEST-ONLY, distributed-topology path: fake-hardware counterpart of
+         mav_onboard.launch. Same uav_id/mav_name/... args interface, same
+         topic_tool/formation/velocity_cbf_generator nodes verbatim: only
+         difference is mavros/px4.launch is replaced by test_fake_mavros.py
+         (stateful: reflects set_mode/arming calls back onto mavros/state,
+         see scripts/test_fake_mavros.py). This means switching from test to
+         real deployment is just swapping this file for mav_onboard.launch;
+         the control-logic node chain underneath never changes.
+
+         Run once per follower (matching mav_onboard.launch's usage), on any
+         ordinary machine: no Jetson, no real FCU, no Motive needed. Feed
+         it via ground_station_test.launch (fake LEADER/MAV1/MAV2 pose) and
+         scripts/test_fake_uav_control_pub.py (fake /uav_start etc.) on the
+         ground-station role machine. -->
+
+    <arg name="uav_id" default="1"/>
+    <arg name="mav_name" default="MAV1"/>
+
+    <arg name="obs_safe_D" default="0.6"/>
+    <arg name="obs_gamma" default="0.8"/>
+    <arg name="MAV_safe_D" default="0.6"/>
+    <arg name="MAV_gamma" default="0.8"/>
+    <arg name="delay_step" default="0"/>
+
+    <group ns="$(arg mav_name)">
+        <param name="UAV_ID" value="$(arg uav_id)"/>
+        <param name="obs_safe_D" value="$(arg obs_safe_D)"/>
+        <param name="obs_gamma" value="$(arg obs_gamma)"/>
+        <param name="MAV_safe_D" value="$(arg MAV_safe_D)"/>
+        <param name="MAV_gamma" value="$(arg MAV_gamma)"/>
+        <param name="delay_step" value="$(arg delay_step)"/>
+        <rosparam param="laplacian">
+                        [0,0,0,
+                         1,0,0,
+                         1,0,0]</rosparam>
+        <param name="sub_topic" value="/vrpn_client_node/$(arg mav_name)/pose"/>
+
+        <node name="fake_mavros" pkg="flight_control" type="test_fake_mavros.py"
+              args="mavros/state 5"/>
+        <node name="topic_tool" pkg="flight_control" type="topic_tool"></node>
+        <node name="formation" pkg="flight_control" type="formation"></node>
+        <node name="velocity_cbf_generator" pkg="flight_control" type="velocity_cbf_generator" output="screen">
+            <rosparam subst_value="true">
+                use_input: "velocity"  #velocity,position
+           </rosparam>
+       </node>
+    </group>
+</launch>

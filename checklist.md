@@ -31,21 +31,13 @@
 
 （依據：`README.md` `## Day1 Go/No-Go 檢查清單`）
 
-### A3. 地面站軟體端
+### A3. 地面站軟體端（分散式架構：只跑 roscore + VRPN + leader 鍵盤面板）
 
-- [ ] `roslaunch flight_control formation_cbf.launch` 帶正確的
+- [ ] `roslaunch flight_control ground_station.launch` 帶正確的
       `vrpn_server:=<Motive PC IP>`（預設是 placeholder，一定要覆寫）
-- [ ] 兩台 follower 各自的 `mav1_fcu_url`/`mav2_fcu_url` 指向正確的固定
-      telemetry symlink（例：`/dev/mav1_telem:57600`），不是預設 SITL
-      loopback
-- [ ] 需要地面 QGC 監看時，`mav1_gcs_url`/`mav2_gcs_url` 帶上不同 UDP port
-      避免衝突
-- [ ] `scripts/udev/99-swarm-telemetry.rules` 已依現場實際查到的
-      `ID_SERIAL` 填入並安裝（`sudo cp ... /etc/udev/rules.d/` +
-      `udevadm control --reload-rules && udevadm trigger`），確認
-      `/dev/mav1_telem`、`/dev/mav2_telem` 兩個固定路徑都存在
-- [ ] `scripts/run_container.sh` 的 `--device=/dev/mav1_telem
-      --device=/dev/mav2_telem` 能正常 passthrough 進 container
+- [ ] 地面站不需要 `mav1_fcu_url`/`mav2_fcu_url`/udev/device passthrough
+      這些——地面站本身不再連任何 FCU，這些設定現在都在各台機載電腦端（見
+      A4）
 - [ ] 用 `start_demo_tmux.sh` 啟動（不要手動個別下指令），確認鍵盤面板：
       **只有 `s`（start）/`k`（kill，兩台廣播）/`g`（resume，需兩台各自連
       續健康滿 1.5 秒）這三個鍵有效**，`t`/`l`/`e`/`w`/`r`/`p` 是虛擬
@@ -54,6 +46,62 @@
 
 （依據：`README.md` `## Day2：真實硬體接線`，含「鍵盤面板：這個真機架構
 下哪些鍵有效」與「`k` 的觸發範圍：廣播給兩台，不是選擇性的」兩小節）
+
+### A3.5 軟體端無硬體驗證（先於硬體接線，見 `README.md`「無硬體動態驗證」）
+
+以下項目不需要 Jetson/真 FCU/Motive，任何 2-3 台一般電腦即可先行驗證，
+**全部通過後，正式接線階段只需要驗證 FCU 通訊本身，控制邏輯不需要重測**：
+
+- [ ] `scripts/run_software_test_ground.sh` + `scripts/run_software_test_mav.sh`
+      （兩台，`uav_id:=1 mav_name:=MAV1`/`uav_id:=2 mav_name:=MAV2`）三台機器
+      共用同一個 `ROS_MASTER_URI` 後都能正常啟動，`rostopic list` 跨機可見
+- [ ] `/uav_start`/`/uav_kill`/`/uav_resume`/`/uav_land`（用
+      `rosrun flight_control test_fake_uav_control_pub.py start|kill|resume|land`
+      或 `leader_pose` 鍵盤）跨機廣播都能送達兩台
+- [ ] Staleness watchdog（4.5）：斷開假 pose < 0.5 秒不觸發 failsafe，> 0.5
+      秒觸發，`mavros/state.mode` 在 0.5-0.6 秒內變成 `AUTO.LOITER`（靠
+      `test_fake_mavros.py` 的 stateful 行為才能真的斷言這件事）
+- [ ] CBF gating（4.6）：假鄰居 pose 移進 `MAV_safe_D`（0.6m）範圍內，
+      `cmd_vel` 觀察到限制/改向
+- [ ] 統一 fail-safe/resume 時序（4.7）：`kill`→`resume`，1.5 秒連續健康
+      窗口邏輯正確（間歇中斷不應提前解除 failsafe）
+
+（依據：`README.md`「無硬體動態驗證」章節、`mav_onboard_test.launch`/
+`ground_station_test.launch`）
+
+### A4. 每台機載電腦軟體端（分散式架構新增）
+
+- [ ] 已依 `scripts/setup_onboard_native.sh` 完成原生安裝（Jetson ARM64，
+      不走 Docker——見 check_consensus.md 項目 1、2 確認架構/系統版本無誤）
+- [ ] `echo $ROS_MASTER_URI` 指向地面站 IP，`echo $ROS_IP` 是這台機載電腦
+      自己的 WiFi IP（不是 127.0.0.1 或連錯網段後的舊快取值）
+- [ ] `rostopic list`（在地面站 `ground_station.launch` 已啟動的前提下）能
+      看到 `/vrpn_client_node/{LEADER,MAV1,MAV2}/pose`
+- [ ] `mav_onboard.launch` 的 `fcu_url` 指向這台機器自己 FCU 的固定裝置路徑
+      （UART 或 udev symlink，視 check_consensus.md 項目 1 現場確認結果而定）
+- [ ] 用 `start_mav_tmux.sh uav_id:=<1|2> mav_name:=<MAV1|MAV2>
+      fcu_url:=<裝置路徑>` 啟動，確認 `mavros/state` 顯示 `connected: true`
+- [ ] 兩台機載電腦分別做以上確認，不能只測一台就假設另一台一樣（配線、
+      裝置路徑、WiFi 訊號強度可能不同）
+
+### A5. WiFi 品質確認（分散式架構全新風險——mocap pose 現在走 WiFi 進即時控制迴路）
+
+- [ ] 三台機器（地面站+2 台機載電腦）互相 `ping` 通，封包遺失率 0%，平均
+      RTT < 20ms
+- [ ] 用假 pose publisher 模擬地面站發布，機載電腦端 `rostopic hz` 量測，
+      平均頻率 ≥ 發布頻率的 90%，且任何單一間隔不超過 0.5 秒
+      （`include/flight_control/failsafe.h` 的 `POSE_STALE_THRESHOLD`）
+- [ ] **兩台機載電腦同時**運行 `mav_onboard.launch` 時，重跑上述量測，確認
+      雙機同時傳輸不會讓頻率/延遲劣化超標（這是舊架構完全沒驗證過的新
+      風險，不可當作形式檢查跳過）
+
+（依據：分散式架構修改計畫「驗證計畫 2.2/2.6」）
+
+### A6. 每台機載電腦飛前健康檢查（分散式架構新增——機載電腦現在是飛行酬載的一部分）
+
+- [ ] 電量
+- [ ] PX4 韌體版本兩台一致
+- [ ] 儲存空間（`df -h`）足夠
 
 ## B. 實體飛機 / 飛控端 Checklist
 
@@ -118,7 +166,17 @@ repo 之外，要用 QGroundControl（或其他 PX4 參數工具）連到每台 
       出狀況時，人手動介入的通道不能被軟體卡住）——這件事必須靠地面現場
       實測驗證，不是讀參數表就能確認
 
-### B4. Telemetry Radio 與實體飛機配對確認
+### B4. Leader 遙控器模式確認（分散式架構修正，操作面而非程式面）
+
+- [ ] Leader 遙控器的模式開關，從起飛到整個 demo 過程，**固定在
+      `POSITION`（`POSCTL`）檔位**，不需要中途切換模式——`AUTO.LOITER` 是
+      全自動模式、不接受搖桿輸入，那個檔位是設計給 follower 的自動
+      fail-safe 用（見 `include/flight_control/failsafe.h`
+      `call_failsafe_hold()`），不適合老師手動飛，切勿混淆
+- [ ] 起飛前口頭/目視再次確認遙控器上該檔位開關的實際位置，不要只憑記憶
+      認為「應該沒切到」
+
+### B5. Telemetry Radio 與實體飛機配對確認
 
 `scripts/udev/99-swarm-telemetry.rules` 解決的是「同一顆 telemetry 模組每
 次插上都固定成同一個 `/dev/mav1_telem` / `/dev/mav2_telem`」，但**沒有任何

@@ -164,6 +164,116 @@ TODO，代表 `AUTO.LAND` 觸地偵測這件事**這次全鏈路重測完全沒�
 - [ ] `vrpn_client_ros` 實際收到三個 rigid body 的 pose，且移動方向與實際一致
 - [ ] telemetry 裝置路徑確認與 udev 固定命名（`/dev/ttyUSB0`, `/dev/ttyUSB1`）
 
+## Day3：分散式機載電腦部署
+
+老師要求把架構從「地面站單一電腦跑所有節點」改成「每台 follower 用自己的
+機載電腦跑完整 formation+CBF pipeline，地面站只提供 mocap 位置資訊」。**這
+是部署拓樸的改變，不是控制邏輯的改變**：`formation_node.cpp`、
+`velocity_cbf_generator_node.cpp`、`topic_tool.cpp`、`failsafe.h` 完全沒有
+修改，ROS topic 通訊網路透明，程式不會意識到訂閱的 topic 來自本機還是網路
+另一端。
+
+### 架構對照
+
+改動前：地面站單一電腦跑 `roscore` + `vrpn_client_ros` + 兩台 MAV 的
+`mavros`/`formation`/`velocity_cbf_generator`，透過跨機身 telemetry radio
+連兩台飛控（`formation_cbf.launch`，仍保留作為 SITL/無硬體開發替代方案，
+見該檔案頭部註解）。
+
+改動後：
+- **地面站**：`roscore` + `vrpn_client_ros` + `leader_pose` 鍵盤面板
+  （`ground_station.launch` + `rosrun flight_control leader_pose`，透過
+  `start_demo_tmux.sh` 一次啟動）。不再需要 mavros/osqp，因為不直接連任何
+  FCU。
+- **每台機載電腦**（Jetson 類 ARM64，原生安裝、不走 Docker，見
+  `scripts/setup_onboard_native.sh`）：`mavros` + `topic_tool` + `formation`
+  + `velocity_cbf_generator`（`mav_onboard.launch`，用 `uav_id`/`mav_name`
+  帶不同值分別跑 MAV1/MAV2，透過 `start_mav_tmux.sh` 啟動），透過 WiFi 連
+  地面站的 ROS Master 與 mocap pose topic，透過**有線直連**自己機身上的
+  FCU。
+
+### 三台機器的 ROS 網路設定
+
+地面站作為 ROS Master：`ROS_MASTER_URI=http://<地面站IP>:11311`。每台機載
+電腦設定 `ROS_MASTER_URI` 指向地面站、`ROS_IP` 設成自己的網卡位址（由
+`scripts/setup_onboard_native.sh` 寫入 `~/.bashrc`，現場實際 IP 需自行改
+placeholder）。三台機器須在同一個 WiFi 網段。
+
+**⚠️ 新風險**：原本架構刻意讓 mocap 資料走有線網路，避免 WiFi 延遲影響即
+時控制。這次改動後，LEADER/MAV1/MAV2 的 pose topic 必須透過 WiFi 從地面站
+傳到機載電腦，變成即時控制迴路的一部分，不再只是監控用途——這是舊架構沒有
+的新風險來源，優先度與硬體接線同級，見 `checklist.md` A5。
+
+### 待現場確認事項
+
+機載電腦型號/FCU 連接方式/OS 環境/現場 WiFi 狀況等尚未實際確認的項目，列於
+repo 根目錄 `check_consensus.md`，實作前逐項核對。
+
+### Leader 飛行模式
+
+Leader 全程使用 PX4 `POSITION`（`POSCTL`）模式，不是 `AUTO.LOITER`——後者
+是全自動模式、不接受搖桿手動輸入，是設計給 follower 自動 fail-safe 用的
+（見 `include/flight_control/failsafe.h`）。這是操作/checklist 層面的修正，
+不需要改程式碼，見 `checklist.md` B4。
+
+### 起飛流程與連通性檢查
+
+沿用既有 4.4 設計（見上方鍵盤面板/`k`/`g` 說明），差異在於步驟 2 的連通性
+檢查：現在要分別 SSH 進兩台機載電腦看 `rostopic echo`/log（不是像之前在同
+一台地面電腦上看兩個 namespace）。建議 SSH 而非逐機開 QGC——QGC-per-follower
+需要每台機載電腦的 `gcs_url` 額外轉發 MAVLink，等於在 ROS-over-WiFi 之外再
+疊加一條新的網路路徑，起飛前風險沒必要疊加；SSH + `rostopic echo`/`hz`
+直接檢查真正閘控 arming 的 topic（`mavros/state`），驗證的是控制迴路實際
+依賴的訊號路徑本身，QGC 可保留作為老師的視覺化備援，但不作為主要檢查閘門。
+
+## 無硬體動態驗證
+
+`test/formation_cbf_no_fcu.launch` 檔頭註解一直提到「見 README "無硬體動態
+驗證"」，但這個章節之前從未真的寫過——這裡補上，同時記錄分散式拓樸新增的
+對應版本。
+
+兩條路徑共用同一套假硬體腳本（`catkin_ws/src/ncrl_formation/scripts/`），
+差別只在於單機版把 MAV1/MAV2 兩台包在同一個 launch 檔，分散式版把它們拆成
+獨立檔案（跟正式部署的 `ground_station.launch`/`mav_onboard.launch` 拆法
+一致）：
+
+| 驗證什麼 | 單機版（既有） | 分散式版（新增，對應真實部署拓樸） |
+|---|---|---|
+| 假 mocap pose | `scripts/test_fake_pose_pub.py`（手動起，一個 topic 一個 instance） | `launch/test/ground_station_test.launch`（同一支腳本，包成 launch 檔，發布到跟真 `ground_station.launch` 完全相同的 topic 名稱） |
+| 假飛控 | `scripts/test_fake_mavros_state_pub.py` + `test_fake_mavros_services.py`（各自獨立、無狀態，只能從 log 看有沒有呼叫 `set_mode`） | `scripts/test_fake_mavros.py`（單一 stateful process，`set_mode`/`arming` 呼叫會真的反映到 `mavros/state`，可以直接 `rostopic echo` 斷言模式轉換） |
+| 控制邏輯 | `launch/test/formation_cbf_no_fcu.launch`（MAV1+MAV2 同一檔） | `launch/test/mav_onboard_test.launch`（`uav_id`/`mav_name` 參數化，一次一台，跟 `mav_onboard.launch` 介面一致） |
+| 假 `/uav_start`等 | 手動 `rosrun flight_control leader_pose`（互動鍵盤） | 同左，或 `scripts/test_fake_uav_control_pub.py start\|kill\|resume\|land`（非互動，可寫進腳本重複執行） |
+
+### 分散式版怎麼跑
+
+不需要 Jetson、不需要真 FCU、不需要 Motive——任何 2-3 台一般電腦（或甚至
+同一台開多個終端機，但那樣測不到跨機網路廣播）即可：
+
+```bash
+# 「地面站」角色機器（此路徑無真 VRPN，不需要帶 vrpn_server）
+bash scripts/run_software_test_ground.sh
+
+# 「MAV1」角色機器（另一台，或同機另一終端機）
+bash scripts/run_software_test_mav.sh uav_id:=1 mav_name:=MAV1
+
+# 「MAV2」角色機器
+bash scripts/run_software_test_mav.sh uav_id:=2 mav_name:=MAV2
+```
+
+三台機器需先設好共用的 `ROS_MASTER_URI`/各自的 `ROS_IP`（跟正式部署一致，
+見上方「Day3：分散式機載電腦部署」章節），這件事本身現在就能測（不用等
+Jetson 到貨）。跑起來之後可以驗證：分散式 launch 檔本身能否獨立啟動、
+`/uav_start`/`/uav_kill`/`/uav_resume`/`/uav_land` 跨機廣播、staleness
+watchdog 時序（0.5 秒閾值）、CBF gating、統一 fail-safe/resume（1.5 秒）
+——這些都是純邏輯驗證，跟真實硬體無關，先在這裡測過，等 Jetson/FCU 接線
+好了之後，正式驗證只需要聚焦在**這裡測不到的部分**：真實 WiFi 現場延遲
+數值、Jetson 原生安裝是否順利、FCU 序列埠通訊本身。
+
+`mav_onboard_test.launch` 跟 `mav_onboard.launch` 的 args 介面完全一致，
+從測試切到真實部署只是換一個 launch 檔名，中間的
+`topic_tool`/`formation`/`velocity_cbf_generator` 這條核心邏輯鏈路完全
+沒變過。
+
 ## 不在本次範圍內（留待之後）
 
 - spec 4.1：`formation_node.cpp` 縮成 leader+2、V 字隊形、Laplacian 3x3

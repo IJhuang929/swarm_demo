@@ -1,0 +1,54 @@
+<launch>
+    <!-- 分散式架構：這份檔案跑在每一台 follower 自己的機載電腦上，一次只帶
+         起一台（用 uav_id/mav_name 分別帶 1/MAV1 或 2/MAV2 各跑一份）。內容
+         是從 formation_cbf.launch 對應的 <group ns="MAVx"> 區塊逐字搬過來，
+         沒有修改任何 node 內部設定——mavros/topic_tool/formation/
+         velocity_cbf_generator 的程式邏輯完全不變，只是改成每台各自的機載
+         電腦各跑一份、透過網路連到地面站的 ROS Master 與 VRPN pose topic。
+
+         laplacian 兩台目前完全相同（[0,0,0,1,0,0,1,0,0]），所以這裡直接寫
+         死同一份，不需要按 uav_id 分支；如果之後 swarm 拓樸擴充到 3 台以上
+         followers，才需要改成外部 per-mav yaml 檔案。
+
+         fcu_url 不再需要 mav1_fcu_url/mav2_fcu_url 兩個獨立 arg 互相區分
+         ——每台機載電腦只接自己的 FCU，直接給這台機器自己的固定裝置路徑
+         即可。預設值是待現場確認的假設值，見 repo 根目錄 check_consensus.md
+         第 1 項。 -->
+
+    <arg name="uav_id" default="1"/>
+    <arg name="mav_name" default="MAV1"/>
+    <arg name="fcu_url" default="/dev/ttyTHS1:921600"/>
+    <arg name="gcs_url" default="udp://@:14550"/>
+
+    <arg name="obs_safe_D" default="0.6"/>
+    <arg name="obs_gamma" default="0.8"/>
+    <arg name="MAV_safe_D" default="0.6"/>
+    <arg name="MAV_gamma" default="0.8"/>
+    <arg name="delay_step" default="0"/>
+
+    <group ns="$(arg mav_name)">
+        <param name="UAV_ID" value="$(arg uav_id)"/>
+        <param name="obs_safe_D" value="$(arg obs_safe_D)"/>
+        <param name="obs_gamma" value="$(arg obs_gamma)"/>
+        <param name="MAV_safe_D" value="$(arg MAV_safe_D)"/>
+        <param name="MAV_gamma" value="$(arg MAV_gamma)"/>
+        <param name="delay_step" value="$(arg delay_step)"/>
+        <rosparam param="laplacian">
+                        [0,0,0,
+                         1,0,0,
+                         1,0,0]</rosparam>
+        <param name="sub_topic" value="/vrpn_client_node/$(arg mav_name)/pose"/>
+
+        <include file="$(find mavros)/launch/px4.launch">
+            <arg name="fcu_url" value="$(arg fcu_url)"/>
+            <arg name="gcs_url" value="$(arg gcs_url)"/>
+        </include>
+        <node name="topic_tool" pkg="flight_control" type="topic_tool"></node>
+        <node name="formation" pkg="flight_control" type="formation"></node>
+        <node name="velocity_cbf_generator" pkg="flight_control" type="velocity_cbf_generator" output="screen">
+            <rosparam subst_value="true">
+                use_input: "velocity"  #velocity,position
+           </rosparam>
+       </node>
+    </group>
+</launch>

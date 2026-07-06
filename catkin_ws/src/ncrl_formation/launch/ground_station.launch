@@ -1,0 +1,24 @@
+<launch>
+    <!-- 分散式架構：地面站只跑 roscore + mocap（VRPN）+ leader 鍵盤面板，
+         不含任何 mavros/formation/CBF 節點——那些現在跑在每台 follower
+         自己的機載電腦上（見 mav_onboard.launch）。
+
+         roscore 本身不含在這個 launch 檔內：若尚未有 master 在跑，
+         roslaunch 會自動幫你起一個，但這裡刻意不依賴這個隱含行為——
+         field checklist 要求先手動 `roscore &` 再啟動這個 launch 檔，
+         這樣機載電腦那邊才能明確知道要連去哪個 ROS_MASTER_URI。
+
+         TODO: 現場 Motive PC IP，目前為 placeholder，field deploy 前需改成
+         實際值。vrpn_client_ros/sample.launch 在這個版本只有 `server` 這個
+         arg，port 內部寫死 3883（VRPN 標準埠），不能從這裡覆寫。 -->
+    <arg name="vrpn_server" default="192.168.1.100"/>
+    <include file="$(find vrpn_client_ros)/launch/sample.launch">
+        <arg name="server" value="$(arg vrpn_server)"/>
+    </include>
+
+    <!-- 發布全域（無 namespace）的 /uav_start、/uav_kill、/uav_resume、
+         /uav_land，鍵盤 s/k/g/l。需要獨佔 TTY（getch()），不適合塞進
+         roslaunch 的 subprocess，仍建議用 rosrun 在獨立 tmux pane 啟動
+         （見 scripts/start_demo_tmux.sh），這裡先不放進 <node> 是刻意保留
+         彈性，如果之後要放進來需確認 roslaunch 對它的 TTY 分配沒有問題。 -->
+</launch>
